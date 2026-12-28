@@ -3,10 +3,6 @@ name: macOS Cloud VNC
 on:
   workflow_dispatch:
 
-env:
-  MAC_USER: admin
-  MAC_PASS: Ali@2026
-
 jobs:
   macos-vnc:
     runs-on: macos-latest
@@ -20,63 +16,29 @@ jobs:
           echo "=== Hardware ==="
           sysctl -n machdep.cpu.brand_string || sysctl hw.model
 
-      - name: 2. Create Admin User
+      - name: 2. Enable Screen Sharing (VNC)
         run: |
-          # ساخت یوزر جدید (اختیاری - میشه با runner خودش هم کار کرد)
-          sudo dscl . -create /Users/$MAC_USER
-          sudo dscl . -create /Users/$MAC_USER UserShell /bin/bash
-          sudo dscl . -create /Users/$MAC_USER RealName "Cloud Admin"
-          sudo dscl . -create /Users/$MAC_USER UniqueID 502
-          sudo dscl . -create /Users/$MAC_USER PrimaryGroupID 20
-          sudo dscl . -create /Users/$MAC_USER NFSHomeDirectory /Users/$MAC_USER
-          sudo dscl . -passwd /Users/$MAC_USER "$MAC_PASS"
-          sudo dseditgroup -o edit -a $MAC_USER -t user admin
+          # روش مطمئن: Apple Remote Desktop با سازگاری VNC
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -configure -allowAccessFor -allUsers -accessPrivileges -all \
+            -activate -clientopts -setvnclegacy -vnclegacy yes \
+            -setvncpw -vncpw "Ali@2026"
+          
+          # اطمینان از روشن بودن سرویس Screen Sharing
+          sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>/dev/null || true
+          
+          echo "✅ VNC Server Enabled"
 
-      - name: 3. Enable Screen Sharing (VNC)
-        run: |
-          # فعال‌سازی Screen Sharing
-          sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist
-          
-          # ست کردن پسورد VNC (روش استاندارد)
-          VNCPASS="Ali@2026"
-          # رمزنگاری پسورد با کلید ثابت VNC
-          HEXPASS=$(python3 << 'EOF'
-          passwd = "Ali@2026".ljust(8)[:8].encode()
-          key = bytes.fromhex("17345169f7a5c2a49d3b7c1fa0fe91bc")[:8]
-          # تبدیل بیت‌ها (VNC key format)
-          k = bytes(int(format(b, '08b')[::-1], 2) for b in key)
-          try:
-              from Crypto.Cipher import DES
-          except ImportError:
-              import subprocess, sys
-              subprocess.run([sys.executable, '-m', 'pip', 'install', 'pycryptodome', '-q'])
-              from Crypto.Cipher import DES
-          c = DES.new(k, DES.MODE_ECB)
-          import binascii
-          print(binascii.hexlify(c.encrypt(passwd)).decode())
-          EOF
-          )
-          echo "${HEXPASS}" | sudo tee /Library/Preferences/com.apple.VNCSettings.txt > /dev/null
-          sudo chmod 644 /Library/Preferences/com.apple.VNCSettings.txt
-          
-          # ری‌استارت سرویس
-          sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>/dev/null || true
-          sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist
-          
-          echo "✅ VNC enabled"
-
-      - name: 4. Install & Connect Tailscale
-        env:
-          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+      - name: 3. Install & Connect Tailscale
         run: |
           brew install tailscale
           
-          # اجرای tailscaled
+          # اجرای دیمون tailscale
           sudo brew services start tailscale
           sleep 5
           
-          # اتصال
-          sudo /opt/homebrew/bin/tailscale up --authkey="$TAILSCALE_AUTHKEY" --hostname="github-mac-server"
+          # اتصال به شبکه با کلید
+          sudo /opt/homebrew/bin/tailscale up --authkey="tskey-auth-k4g8Xt3Vnz11CNTRL-8dssMs784QAQJEmLsvJhQAtUzqcgy9sY" --hostname="github-mac-server"
           
           sleep 5
           TS_IP=$(/opt/homebrew/bin/tailscale ip -4)
@@ -86,17 +48,21 @@ jobs:
           echo "  >>> MAC SERVER IS READY! <<<"
           echo "  Tailscale IP : $TS_IP"
           echo "  Port         : 5900 (VNC)"
-          echo "  Username     : admin"
-          echo "  Password     : Ali@2026"
-          echo "  >> Connect with VNC Viewer!"
+          echo "  Username     : runner (کاربر پیش‌فرض)"
+          echo "  VNC Password : Ali@2026"
+          echo "  >> با VNC Viewer به این IP وصل شو"
           echo "=================================================="
-          echo "$TS_IP" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## 🍎 Mac Server Ready!" >> $GITHUB_STEP_SUMMARY
+          echo "- **Tailscale IP:** \`$TS_IP\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Port:** 5900" >> $GITHUB_STEP_SUMMARY
+          echo "- **VNC Password:** Ali@2026" >> $GITHUB_STEP_SUMMARY
 
-      - name: 5. Keep Server Alive (6 Hours)
+      - name: 4. Keep Server Alive (6 Hours)
         run: |
           for i in $(seq 1 360); do
             sleep 60
-            # جلوگیری از اسلیپ سیستم
+            # جلوگیری از خواب رفتن سیستم
             caffeinate -u -t 2 &
             if [ $((i % 30)) -eq 0 ]; then
               echo "[$i/360] Mac server still running... ($(date))"
